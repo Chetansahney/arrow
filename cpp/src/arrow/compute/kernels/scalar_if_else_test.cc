@@ -4012,6 +4012,44 @@ TEST(TestChooseKernel, DispatchBest) {
   // Other arguments promoted separately from index
   EXPECT_EQ((std::vector<TypeHolder>{int64(), int32(), int32()}),
             Check({int8(), int32(), uint8()}));
+  // Null values take the type of the other values
+  EXPECT_EQ((std::vector<TypeHolder>{int64(), int32(), int32()}),
+            Check({int64(), null(), int32()}));
+  EXPECT_EQ((std::vector<TypeHolder>{int64(), int32(), int32()}),
+            Check({int64(), int32(), null()}));
+  // Binary and temporal values are promoted to a common type
+  EXPECT_EQ((std::vector<TypeHolder>{int64(), large_utf8(), large_utf8()}),
+            Check({int64(), utf8(), large_utf8()}));
+  EXPECT_EQ((std::vector<TypeHolder>{int64(), timestamp(TimeUnit::MILLI),
+                                     timestamp(TimeUnit::MILLI)}),
+            Check({int64(), timestamp(TimeUnit::SECOND), timestamp(TimeUnit::MILLI)}));
+}
+
+// GH-55961: values of different types used to be read as the type of the last value.
+TEST(TestChooseKernel, MixedValueTypes) {
+  auto indices = ArrayFromJSON(int64(), "[0, 1]");
+  auto Check = [&](const Datum& value0, const Datum& value1, const Datum& expected) {
+    ASSERT_OK_AND_ASSIGN(auto result, CallFunction("choose", {indices, value0, value1}));
+    AssertDatumsEqual(expected, result, /*verbose=*/true);
+  };
+  Check(ArrayFromJSON(int32(), "[1, 2]"), ArrayFromJSON(null(), "[null, null]"),
+        ArrayFromJSON(int32(), "[1, null]"));
+  Check(ArrayFromJSON(utf8(), R"(["a", "b"])"),
+        ArrayFromJSON(large_utf8(), R"(["c", "d"])"),
+        ArrayFromJSON(large_utf8(), R"(["a", "d"])"));
+  Check(ArrayFromJSON(timestamp(TimeUnit::SECOND), "[1, 2]"),
+        ArrayFromJSON(timestamp(TimeUnit::MILLI), "[1, 2]"),
+        ArrayFromJSON(timestamp(TimeUnit::MILLI), "[1000, 2]"));
+
+  for (const auto& values : std::vector<std::pair<Datum, Datum>>{
+           {ArrayFromJSON(int64(), "[1, 2]"), ArrayFromJSON(utf8(), R"(["a", "b"])")},
+           {MakeScalar(int64_t(1)), ArrayFromJSON(utf8(), R"(["a", "b"])")},
+           {ArrayFromJSON(utf8(), R"(["a", "b"])"), ArrayFromJSON(int64(), "[1, 2]")}}) {
+    EXPECT_RAISES_WITH_MESSAGE_THAT(
+        NotImplemented,
+        ::testing::HasSubstr("Function 'choose' has no kernel matching input types"),
+        CallFunction("choose", {indices, values.first, values.second}));
+  }
 }
 
 TEST(TestChooseKernel, Errors) {

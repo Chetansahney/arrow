@@ -2710,9 +2710,34 @@ struct ChooseFunction : ScalarFunction {
     if (types->front().id() != Type::INT64) {
       (*types)[0] = int64();
     }
-    if (auto type = CommonNumeric(types->data() + 1, types->size() - 1)) {
+    TypeHolder* first_value = &(*types)[1];
+    const size_t num_values = types->size() - 1;
+    // Null-typed values take the type of the first non-null value
+    auto non_null =
+        std::find_if(types->begin() + 1, types->end(),
+                     [](const TypeHolder& type) { return type.id() != Type::NA; });
+    if (non_null != types->end()) {
+      const TypeHolder replacement = *non_null;
       for (auto it = types->begin() + 1; it != types->end(); it++) {
-        *it = type;
+        if (it->id() == Type::NA) *it = replacement;
+      }
+    }
+    if (auto type = CommonNumeric(first_value, num_values)) {
+      ReplaceTypes(type, first_value, num_values);
+    }
+    if (auto type = CommonBinary(first_value, num_values)) {
+      ReplaceTypes(type, first_value, num_values);
+    }
+    if (auto type = CommonTemporal(first_value, num_values)) {
+      ReplaceTypes(type, first_value, num_values);
+    }
+    if (HasDecimal(*types)) {
+      RETURN_NOT_OK(CastDecimalArgs(first_value, num_values));
+    }
+    // The kernel is picked by the last value type, so all values must have that type
+    for (auto it = types->begin() + 1; it != types->end(); it++) {
+      if (*it != types->back()) {
+        return arrow::compute::detail::NoMatchingKernel(this, *types);
       }
     }
     if (auto kernel = DispatchExactImpl(this, {types->front(), types->back()})) {
