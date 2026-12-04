@@ -1266,6 +1266,28 @@ def test_extract_regex_span():
     assert struct.tolist() == expected
 
 
+def test_choose_mixed_value_types():
+    # GH-55961: values of different types were read as the type of the last one
+    indices = pa.array([0, 1])
+
+    # Values with a common type are promoted to it
+    result = pc.choose(indices, pa.array([1, 2]), pa.array([None, None]))
+    assert result.equals(pa.array([1, None]))
+    result = pc.choose(indices, pa.array(["a", "b"]),
+                       pa.array(["c", "d"], pa.large_string()))
+    assert result.equals(pa.array(["a", "d"], pa.large_string()))
+    result = pc.choose(indices, pa.array([1, 2], pa.timestamp("s")),
+                       pa.array([1, 2], pa.timestamp("ms")))
+    assert result.equals(pa.array([1000, 2], pa.timestamp("ms")))
+
+    # Values without a common type are rejected
+    message = "Function 'choose' has no kernel matching input types"
+    with pytest.raises(pa.ArrowNotImplementedError, match=message):
+        pc.choose(indices, pa.array([1, 2]), pa.array(["a", "b"]))
+    with pytest.raises(pa.ArrowNotImplementedError, match=message):
+        pc.choose(indices, pa.scalar(1), pa.array(["a", "b"]))
+
+
 def test_replace_with_mask_null_type():
     # GH-47447: replace_with_mask crashed for null type arrays
     input = pa.array([None], pa.null())
